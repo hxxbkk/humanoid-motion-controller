@@ -3,95 +3,203 @@ import json
 import math
 import websockets
 import omni.usd
+
 from pxr import UsdPhysics
 
-# WebSocket 서버 접속 주소 및 포트
-# 127.0.0.1은 현재 컴퓨터 내부에서만 접속 가능
 HOST = "127.0.0.1"
 PORT = 8765
 
-# 제어할 G1 오른쪽 팔꿈치 관절의 USD 경로
-JOINT_PATH = (
-    "/World/g1/right_shoulder_yaw_link/"
-    "right_elbow_pitch_joint"
+ROBOT_PATH = "/World/g1"
+
+# 제어할 상체 관절의 이름 패턴
+JOINT_KEYWORDS = (
+    "shoulder",
+    "elbow",
+    "torso",
+    "waist",
 )
 
+# 탐색한 관절 정보를 저장하는 딕셔너리
+joints = {}
 
-# React 클라이언트의 연결 및 제어 명령 처리
+
+# 상체 관절 자동 탐색
+def discover_joints():
+    stage = omni.usd.get_context().get_stage()
+
+    joints.clear()
+
+    # Stage 내부의 모든 객체 순회
+    for prim in stage.Traverse():
+        path = str(prim.GetPath())
+
+        # G1 로봇 내부 객체만 탐색
+        if not path.startswith(ROBOT_PATH + "/"):
+            continue
+
+        # 회전 관절만 탐색
+        if not prim.IsA(UsdPhysics.RevoluteJoint):
+            continue
+
+        name = prim.GetName()
+
+        # 어깨, 팔꿈치, 허리 관절만 선택
+        if not any(
+            keyword in name
+            for keyword in JOINT_KEYWORDS
+        ):
+            continue
+
+        joint = UsdPhysics.RevoluteJoint(prim)
+
+        drive = UsdPhysics.DriveAPI.Get(
+            prim, "angular"
+        )
+
+        # 제어 가능한 Drive가 없는 관절 제외
+        if not drive:
+            continue
+
+        # 모델에 정의된 관절 가동 범위 가져오기
+        lower = joint.GetLowerLimitAttr().Get()
+        upper = joint.GetUpperLimitAttr().Get()
+
+        # 무한하거나 정의되지 않은 범위 처리
+        if lower is None or not math.isfinite(lower):
+            lower = -90.0
+
+        if upper is None or not math.isfinite(upper):
+            upper = 90.0
+
+        if lower >= upper:
+            continue
+
+        # 서버 시작 시 설정된 목표 각도를 기준 자세로 저장
+        target = drive.GetTargetPositionAttr().Get()
+
+        if target is None or not math.isfinite(target):
+            target = 0.0
+
+        target = max(lower, min(upper, target))
+
+        joints[name] = {
+            "name": name,
+            "path": path,
+            "min": lower,
+            "max": upper,
+            "default": target,
+            "target": target,
+        }
+
+        print(f"Found: {name} ({lower:.1f} ~ {upper:.1f})")
+
+    print(f"Total upper body joints: {len(joints)}")
+
+
+# 관절 목표 각도 설정
+def set_joint(name, angle):
+    if name not in joints:
+        raise ValueError(f"Unknown joint: {name}")
+
+    if not math.isfinite(angle):
+        raise ValueError("Invalid angle")
+
+    info = joints[name]
+
+    # 관절 가동 범위를 벗어나지 않도록 제한
+    angle = max(
+        info["min"],
+        min(info["max"], angle)
+    )
+
+    stage = omni.usd.get_context().get_stage()
+
+    prim = stage.GetPrimAtPath(info["path"])
+
+    drive = UsdPhysics.DriveAPI.Get(
+        prim, "angular"
+    )
+
+    if not drive:
+        raise ValueError("Joint drive not found")
+
+    # 관절의 목표 각도 설정
+    if not drive.GetTargetPositionAttr().Set(angle):
+        raise RuntimeError("Failed to set joint target")
+
+    info["target"] = angle
+
+    return angle
+
+
+# 모든 상체 관절을 기준 자세로 복귀
+def reset_joints():
+    for name, info in joints.items():
+        set_joint(name, info["default"])
+
+
+# React 클라이언트와의 통신 처리
 async def handler(websocket):
     print("React connected")
 
-    # 연결을 유지하면서 클라이언트의 메시지를 수신
+    # 연결 직후 전체 관절 정보를 React에 전달
+    await websocket.send(json.dumps({
+        "type": "joint_list",
+        "joints": list(joints.values())
+    }))
+
     async for message in websocket:
         try:
-            # JSON 문자열을 Python 데이터로 변환
             data = json.loads(message)
-            angle = float(data["angle"])
 
-            # NaN, Infinity 등 비정상적인 각도 입력 방지
-            if not math.isfinite(angle):
-                raise ValueError("Invalid angle")
+            command = data.get("type")
 
-            # 현재 Isaac Sim의 USD Stage 가져오기
-            stage = omni.usd.get_context().get_stage()
+            # 개별 관절 제어
+            if command == "set_joint":
+                name = data["name"]
+                angle = float(data["angle"])
 
-            # 지정된 경로를 통해 제어할 관절 객체 탐색
-            prim = stage.GetPrimAtPath(JOINT_PATH)
+                applied = set_joint(name, angle)
 
-            # 회전 관절 및 각도 제어용 Drive API 가져오기
-            joint = UsdPhysics.RevoluteJoint(prim)
-            drive = UsdPhysics.DriveAPI.Get(
-                prim, "angular"
-            )
+                await websocket.send(json.dumps({
+                    "type": "joint_update",
+                    "name": name,
+                    "angle": applied
+                }))
 
-            # 관절 또는 Drive가 존재하는지 확인
-            if not joint or not drive:
-                raise ValueError("Joint or drive not found")
+            # 전체 기준 자세 복귀
+            elif command == "reset":
+                reset_joints()
 
-            # 모델의 관절 제한과 테스트 범위(0~90도)를 적용
-            lower = max(
-                0.0, joint.GetLowerLimitAttr().Get()
-            )
-            upper = min(
-                90.0, joint.GetUpperLimitAttr().Get()
-            )
+                await websocket.send(json.dumps({
+                    "type": "joint_list",
+                    "joints": list(joints.values())
+                }))
 
-            if lower > upper:
-                raise ValueError("Invalid joint range")
-
-            # 허용 범위를 벗어난 입력값 제한 (Clamping)
-            angle = max(lower, min(upper, angle))
-
-            # 관절의 목표 각도 설정 (단위: degree)
-            # 실제 움직임은 Isaac Sim의 물리 엔진이 계산
-            drive.GetTargetPositionAttr().Set(angle)
-
-            # React에 명령 처리 결과 반환
-            # 실제 측정 각도가 아닌 설정된 목표 각도
-            await websocket.send(json.dumps({
-                "status": "ok",
-                "angle": angle
-            }))
+            else:
+                raise ValueError("Unknown command")
 
         except Exception as e:
-            # 명령 처리 중 발생한 오류 출력
             print("Error:", e)
 
-            # React에 오류 메시지 전달
             await websocket.send(json.dumps({
-                "status": "error",
+                "type": "error",
                 "message": str(e)
             }))
 
 
-# 비동기 WebSocket 서버 실행
+# WebSocket 서버 실행
 async def start_server():
+    discover_joints()
+
+    if not joints:
+        print("No upper body joints found")
+        return
+
     async with websockets.serve(
         handler,
         HOST,
         PORT,
-
-        # 허용할 프론트엔드 접속 출처
         origins=[
             "http://localhost:5173",
             "http://127.0.0.1:5173"
@@ -101,9 +209,7 @@ async def start_server():
             f"WebSocket server started: ws://{HOST}:{PORT}"
         )
 
-        # 서버가 종료되지 않도록 실행 상태 유지
         await asyncio.Future()
 
 
-# Isaac Sim의 이벤트 루프에서 서버를 비동기 실행
 server_task = asyncio.ensure_future(start_server())

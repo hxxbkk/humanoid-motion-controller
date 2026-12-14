@@ -1,4 +1,4 @@
-/* 전체 웹페이지 배경 및 기본 글자 색상 */
+/* 전체 웹페이지 기본 스타일 */
 #root {
   width: 100%;
   min-height: 100vh;
@@ -6,30 +6,48 @@
   color: #f8fafc;
 }
 
-/* 메인 컨트롤러 레이아웃 */
 .controller {
-  max-width: 600px;
+  max-width: 1100px;
   margin: 0 auto;
-  padding: 48px 24px;
+  padding: 40px 24px;
 }
 
-.controller h1 {
-  font-size: 28px;
+/* 상단 제목 */
+.header {
+  margin-bottom: 32px;
 }
 
-.controller p {
+.header h1 {
+  font-size: 30px;
+  margin-bottom: 8px;
+}
+
+.header p {
   color: #94a3b8;
 }
 
-/* WebSocket 연결 상태에 따른 색상 */
+/* 연결 상태 */
 .online {
   color: #4ade80;
-  margin: 24px 0;
 }
 
 .offline {
   color: #f87171;
-  margin: 24px 0;
+}
+
+/* 전체 관절 수 및 초기화 버튼 */
+.toolbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 24px;
+}
+
+/* 관절 그룹 레이아웃 */
+.joint-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 20px;
 }
 
 /* 관절 제어 카드 */
@@ -37,36 +55,55 @@
   background: #1e293b;
   border: 1px solid #334155;
   border-radius: 16px;
-  padding: 28px;
+  padding: 24px;
+  text-align: left;
 }
 
-/* 목표 관절 각도 표시 */
-.angle {
-  font-size: 48px;
-  font-weight: bold;
+.joint-card h2 {
+  margin-top: 0;
+  font-size: 20px;
+}
+
+/* 개별 관절 제어 영역 */
+.joint-item {
+  padding: 16px 0;
+  border-bottom: 1px solid #334155;
+}
+
+.joint-item:last-child {
+  border-bottom: none;
+}
+
+.joint-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 12px;
+  text-transform: capitalize;
+}
+
+.joint-header strong {
   color: #60a5fa;
-  margin: 20px 0;
 }
 
-/* 관절 각도 조절 슬라이더 */
+/* 관절 제어 슬라이더 */
 input[type="range"] {
   width: 100%;
   accent-color: #60a5fa;
   cursor: pointer;
 }
 
-/* 관절 최소·최대 각도 표시 */
+/* 관절 가동 범위 */
 .range-labels {
   display: flex;
   justify-content: space-between;
   color: #94a3b8;
+  font-size: 12px;
 }
 
-/* 초기 각도 복귀 버튼 */
+/* 기준 자세 복귀 버튼 */
 button {
-  width: 100%;
-  margin-top: 24px;
-  padding: 12px;
+  padding: 10px 20px;
   background: #334155;
   color: white;
   border: none;
@@ -74,8 +111,24 @@ button {
   cursor: pointer;
 }
 
-/* 서버 미연결 시 버튼 비활성화 스타일 */
+button:hover {
+  background: #475569;
+}
+
 button:disabled {
   opacity: 0.5;
   cursor: not-allowed;
+}
+
+/* 서버 메시지 */
+.status {
+  color: #94a3b8;
+  margin-top: 24px;
+}
+
+/* 작은 화면 대응 */
+@media (max-width: 700px) {
+  .joint-grid {
+    grid-template-columns: 1fr;
+  }
 }
