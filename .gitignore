@@ -1,0 +1,30 @@
+# Frontend
+node_modules/
+dist/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# Environment
+.env
+.env.*
+!.env.example
+
+# IDE
+.vscode/
+.idea/
+
+# Logs
+*.log
+
+# Simulation assets
+*.usd
+*.usda
+*.usdc
+*.usdz
+
+# Recordings
+*.webm
+*.mp4

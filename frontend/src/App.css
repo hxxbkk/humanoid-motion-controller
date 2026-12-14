@@ -1,0 +1,81 @@
+/* 전체 웹페이지 배경 및 기본 글자 색상 */
+#root {
+  width: 100%;
+  min-height: 100vh;
+  background: #0f172a;
+  color: #f8fafc;
+}
+
+/* 메인 컨트롤러 레이아웃 */
+.controller {
+  max-width: 600px;
+  margin: 0 auto;
+  padding: 48px 24px;
+}
+
+.controller h1 {
+  font-size: 28px;
+}
+
+.controller p {
+  color: #94a3b8;
+}
+
+/* WebSocket 연결 상태에 따른 색상 */
+.online {
+  color: #4ade80;
+  margin: 24px 0;
+}
+
+.offline {
+  color: #f87171;
+  margin: 24px 0;
+}
+
+/* 관절 제어 카드 */
+.joint-card {
+  background: #1e293b;
+  border: 1px solid #334155;
+  border-radius: 16px;
+  padding: 28px;
+}
+
+/* 목표 관절 각도 표시 */
+.angle {
+  font-size: 48px;
+  font-weight: bold;
+  color: #60a5fa;
+  margin: 20px 0;
+}
+
+/* 관절 각도 조절 슬라이더 */
+input[type="range"] {
+  width: 100%;
+  accent-color: #60a5fa;
+  cursor: pointer;
+}
+
+/* 관절 최소·최대 각도 표시 */
+.range-labels {
+  display: flex;
+  justify-content: space-between;
+  color: #94a3b8;
+}
+
+/* 초기 각도 복귀 버튼 */
+button {
+  width: 100%;
+  margin-top: 24px;
+  padding: 12px;
+  background: #334155;
+  color: white;
+  border: none;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+/* 서버 미연결 시 버튼 비활성화 스타일 */
+button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
