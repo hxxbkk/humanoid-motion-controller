@@ -12,20 +12,25 @@ interface Joint {
 }
 
 function App() {
-  // WebSocket 연결 객체
+  // WebSocket 연결 객체 유지
   const socket = useRef<WebSocket | null>(null)
 
-  // 연결 상태 및 전체 관절 정보 관리
+  // 연결 상태 및 관절 정보 관리
   const [connected, setConnected] = useState(false)
   const [joints, setJoints] = useState<Joint[]>([])
   const [status, setStatus] = useState('')
 
+  // 자동 모션 실행 상태
+  const [isMoving, setIsMoving] = useState(false)
+
+  // Isaac Sim WebSocket 서버 연결
   useEffect(() => {
     const ws = new WebSocket('ws://127.0.0.1:8765')
 
     socket.current = ws
     let active = true
 
+    // 서버 연결 성공
     ws.onopen = () => {
       if (!active) return
 
@@ -33,17 +38,21 @@ function App() {
       setStatus('Connected to Isaac Sim')
     }
 
+    // 서버 연결 종료
     ws.onclose = () => {
       if (!active) return
 
       setConnected(false)
+      setIsMoving(false)
       setStatus('Connection closed')
     }
 
+    // 통신 오류 처리
     ws.onerror = () => {
       if (!active) return
 
       setConnected(false)
+      setIsMoving(false)
       setStatus('Connection error')
     }
 
@@ -59,7 +68,7 @@ function App() {
         setStatus(`${data.joints.length} joints loaded`)
       }
 
-      // 개별 관절에 적용된 목표 각도 업데이트
+      // 개별 관절 목표 각도 업데이트
       if (data.type === 'joint_update') {
         setJoints((prev) =>
           prev.map((joint) =>
@@ -70,12 +79,19 @@ function App() {
         )
       }
 
+      // 자동 모션 실행 상태 수신
+      if (data.type === 'motion_status') {
+        setIsMoving(data.running)
+        setStatus(data.message)
+      }
+
+      // 서버 오류 메시지 수신
       if (data.type === 'error') {
         setStatus(data.message)
       }
     }
 
-    // 컴포넌트 제거 시 기존 연결 정리
+    // 컴포넌트 제거 시 WebSocket 연결 정리
     return () => {
       active = false
       ws.close()
@@ -84,10 +100,14 @@ function App() {
 
   // 개별 관절 제어 명령 전송
   const moveJoint = (name: string, angle: number) => {
-    if (socket.current?.readyState !== WebSocket.OPEN) {
+    if (
+      socket.current?.readyState !== WebSocket.OPEN ||
+      isMoving
+    ) {
       return
     }
 
+    // 화면의 관절 목표 각도 업데이트
     setJoints((prev) =>
       prev.map((joint) =>
         joint.name === name
@@ -96,6 +116,7 @@ function App() {
       )
     )
 
+    // Isaac Sim에 관절 이름과 목표 각도 전달
     socket.current.send(
       JSON.stringify({
         type: 'set_joint',
@@ -105,11 +126,26 @@ function App() {
     )
   }
 
-  // 전체 기준 자세 복귀 명령 전송
+  // 전체 관절을 Home Pose로 복귀
   const resetAll = () => {
-    if (socket.current?.readyState === WebSocket.OPEN) {
+    if (
+      socket.current?.readyState === WebSocket.OPEN &&
+      !isMoving
+    ) {
       socket.current.send(
         JSON.stringify({ type: 'reset' })
+      )
+    }
+  }
+
+  // 손 흔들기 모션 실행 명령
+  const playWave = () => {
+    if (
+      socket.current?.readyState === WebSocket.OPEN &&
+      !isMoving
+    ) {
+      socket.current.send(
+        JSON.stringify({ type: 'wave' })
       )
     }
   }
@@ -148,6 +184,8 @@ function App() {
 
   return (
     <main className="controller">
+
+      {/* 프로젝트 제목 및 연결 상태 */}
       <header className="header">
         <h1>Humanoid Motion Controller</h1>
         <p>Unitree G1 · Isaac Sim</p>
@@ -157,17 +195,55 @@ function App() {
         </div>
       </header>
 
+      {/* 전체 관절 수 및 초기화 버튼 */}
       <div className="toolbar">
         <span>Upper Body · {joints.length} Joints</span>
 
         <button
-          disabled={!connected || joints.length === 0}
+          disabled={
+            !connected || isMoving || joints.length === 0
+          }
           onClick={resetAll}
         >
           Reset All
         </button>
       </div>
 
+      {/* 자동 모션 제어 영역 */}
+      <section className="motion-panel">
+        <h2>Motion Presets</h2>
+
+        <div className="motion-buttons">
+          <button
+            disabled={
+              !connected || isMoving || joints.length === 0
+            }
+            onClick={playWave}
+          >
+            👋 Wave
+          </button>
+
+          <button
+            disabled={
+              !connected || isMoving || joints.length === 0
+            }
+            onClick={resetAll}
+          >
+            Home Pose
+          </button>
+        </div>
+
+        {/* 현재 모션 실행 상태 */}
+        <p>
+          {!connected
+            ? 'Disconnected'
+            : isMoving
+              ? 'Motion Running...'
+              : 'Ready'}
+        </p>
+      </section>
+
+      {/* 관절별 수동 제어 영역 */}
       <div className="joint-grid">
         {groups.map((group) => (
           <section
@@ -176,6 +252,7 @@ function App() {
           >
             <h2>{group.title}</h2>
 
+            {/* 관절 정보를 이용해 슬라이더 동적 생성 */}
             {group.joints.map((joint) => (
               <div className="joint-item" key={joint.name}>
                 <div className="joint-header">
@@ -186,13 +263,14 @@ function App() {
                   </strong>
                 </div>
 
+                {/* 자동 모션 실행 중에는 수동 제어 제한 */}
                 <input
                   type="range"
                   min={joint.min}
                   max={joint.max}
                   step={0.1}
                   value={joint.target}
-                  disabled={!connected}
+                  disabled={!connected || isMoving}
                   onChange={(e) =>
                     moveJoint(
                       joint.name,
@@ -201,6 +279,7 @@ function App() {
                   }
                 />
 
+                {/* 관절별 최소 및 최대 각도 표시 */}
                 <div className="range-labels">
                   <span>{joint.min.toFixed(1)}°</span>
                   <span>{joint.max.toFixed(1)}°</span>
@@ -211,6 +290,7 @@ function App() {
         ))}
       </div>
 
+      {/* 서버에서 전달받은 처리 결과 */}
       <p className="status">{status}</p>
     </main>
   )

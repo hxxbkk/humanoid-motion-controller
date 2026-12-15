@@ -40,7 +40,43 @@
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: 16px;
   margin-bottom: 24px;
+}
+
+/* 자동 모션 제어 영역 */
+.motion-panel {
+  background: #1e293b;
+  border: 1px solid #334155;
+  border-radius: 16px;
+  padding: 24px;
+  margin-bottom: 24px;
+  text-align: left;
+}
+
+.motion-panel h2 {
+  margin-top: 0;
+  font-size: 20px;
+}
+
+/* 자동 모션 버튼 */
+.motion-buttons {
+  display: flex;
+  gap: 12px;
+}
+
+.motion-buttons button {
+  flex: 1;
+  background: #2563eb;
+}
+
+.motion-buttons button:hover:not(:disabled) {
+  background: #1d4ed8;
+}
+
+.motion-panel p {
+  color: #94a3b8;
+  margin-bottom: 0;
 }
 
 /* 관절 그룹 레이아웃 */
@@ -74,16 +110,19 @@
   border-bottom: none;
 }
 
+/* 관절 이름 및 목표 각도 */
 .joint-header {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: 12px;
   margin-bottom: 12px;
   text-transform: capitalize;
 }
 
 .joint-header strong {
   color: #60a5fa;
+  white-space: nowrap;
 }
 
 /* 관절 제어 슬라이더 */
@@ -91,6 +130,12 @@ input[type="range"] {
   width: 100%;
   accent-color: #60a5fa;
   cursor: pointer;
+}
+
+/* 모션 실행 중 슬라이더 비활성화 */
+input[type="range"]:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 
 /* 관절 가동 범위 */
@@ -101,7 +146,7 @@ input[type="range"] {
   font-size: 12px;
 }
 
-/* 기준 자세 복귀 버튼 */
+/* 공통 버튼 스타일 */
 button {
   padding: 10px 20px;
   background: #334155;
@@ -111,7 +156,7 @@ button {
   cursor: pointer;
 }
 
-button:hover {
+button:hover:not(:disabled) {
   background: #475569;
 }
 
