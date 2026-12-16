@@ -58,14 +58,66 @@ WAVE_RIGHT = {
     "right_elbow_pitch_joint": 20.0,
 }
 
+# 양팔 들기 자세 (초기 튜닝 값)
+# 실제 시뮬레이션에서 자세와 충돌 여부를 확인한 후 조정
+RAISE_ARMS_POSE = {
+    "left_shoulder_pitch_joint": -70.0,
+    "left_shoulder_roll_joint": 15.0,
+    "left_shoulder_yaw_joint": 0.0,
+    "left_elbow_pitch_joint": 15.0,
+    "left_elbow_roll_joint": 0.0,
+
+    "right_shoulder_pitch_joint": -70.0,
+    "right_shoulder_roll_joint": -15.0,
+    "right_shoulder_yaw_joint": 0.0,
+    "right_elbow_pitch_joint": 15.0,
+    "right_elbow_roll_joint": 0.0,
+}
+
+# 허리 좌우 회전 자세 (초기 튜닝 값)
+# 큰 회전은 링크 간 충돌 위험이 있으므로 작은 범위부터 검증
+TORSO_LEFT = {
+    "torso_joint": 15.0,
+}
+
+TORSO_RIGHT = {
+    "torso_joint": -15.0,
+}
+
 # 초당 목표 각도 갱신 횟수
 MOTION_FPS = 30
+
+# 웹에서 선택 가능한 모션 속도
+MOTION_SPEED_OPTIONS = (
+    0.5,
+    1.0,
+    1.5,
+    2.0,
+)
 
 # 관절 정보 저장
 joints = {}
 
 # 현재 실행 중인 모션 작업
 motion_task = None
+
+
+# 클라이언트가 전달한 모션 속도 확인
+def get_motion_speed(data):
+    speed = float(data.get("speed", 1.0))
+
+    if (
+        not math.isfinite(speed)
+        or speed not in MOTION_SPEED_OPTIONS
+    ):
+        raise ValueError("Invalid motion speed")
+
+    return speed
+
+
+# 기존 모션 시간을 선택한 속도에 맞게 변환
+def scaled_duration(duration, speed):
+    return duration / speed
 
 
 # ========================================
@@ -281,16 +333,202 @@ async def interpolate_pose(
 
 
 # ========================================
+# Home Pose 복귀 모션
+# ========================================
+async def play_home_pose(websocket, speed):
+    result = "Home Pose finished"
+
+    try:
+        await send_motion_status(
+            websocket,
+            True,
+            f"Returning to Home Pose ({speed:.1f}x)"
+        )
+
+        # 모든 상체 관절을 기준 자세로 부드럽게 복귀
+        home = {
+            name: info["default"]
+            for name, info in joints.items()
+        }
+
+        await interpolate_pose(
+            home,
+            scaled_duration(1.5, speed),
+            websocket
+        )
+
+    except asyncio.CancelledError:
+        # 연결 종료 시 Home Pose 복귀 중단
+        result = "Motion cancelled"
+        raise
+
+    except Exception as e:
+        result = f"Motion error: {e}"
+        print(result)
+
+    finally:
+        # 모션 종료 상태 및 최종 목표 각도 전달
+        if not websocket.closed:
+            await send_joint_list(websocket)
+
+            await send_motion_status(
+                websocket,
+                False,
+                result
+            )
+
+
+# ========================================
+# 양팔 들기 모션
+# ========================================
+async def play_raise_arms(websocket, speed):
+    result = "Raise Arms motion finished"
+
+    try:
+        await send_motion_status(
+            websocket,
+            True,
+            f"Raise Arms motion running ({speed:.1f}x)"
+        )
+
+        home = {
+            name: info["default"]
+            for name, info in joints.items()
+        }
+
+        # STEP 1. 기준 자세로 부드럽게 이동
+        await interpolate_pose(
+            home,
+            scaled_duration(1.5, speed),
+            websocket
+        )
+
+        # STEP 2. 양팔을 대칭 방향으로 들어 올리기
+        await interpolate_pose(
+            RAISE_ARMS_POSE,
+            scaled_duration(2.0, speed),
+            websocket
+        )
+
+        # STEP 3. 들어 올린 자세 유지
+        await asyncio.sleep(
+            scaled_duration(1.0, speed)
+        )
+
+        # STEP 4. 기준 자세로 부드럽게 복귀
+        await interpolate_pose(
+            home,
+            scaled_duration(2.0, speed),
+            websocket
+        )
+
+    except asyncio.CancelledError:
+        # 연결 종료 시 양팔 들기 모션 중단
+        result = "Motion cancelled"
+        raise
+
+    except Exception as e:
+        result = f"Motion error: {e}"
+        print(result)
+
+    finally:
+        # 모션 종료 상태 및 최종 목표 각도 전달
+        if not websocket.closed:
+            await send_joint_list(websocket)
+
+            await send_motion_status(
+                websocket,
+                False,
+                result
+            )
+
+
+# ========================================
+# 허리 좌우 회전 모션
+# ========================================
+async def play_torso_rotation(websocket, speed):
+    result = "Torso Rotation motion finished"
+
+    try:
+        await send_motion_status(
+            websocket,
+            True,
+            f"Torso Rotation motion running ({speed:.1f}x)"
+        )
+
+        home = {
+            name: info["default"]
+            for name, info in joints.items()
+        }
+
+        # STEP 1. 기준 자세로 부드럽게 이동
+        await interpolate_pose(
+            home,
+            scaled_duration(1.5, speed),
+            websocket
+        )
+
+        # STEP 2. 허리를 한쪽으로 천천히 회전
+        await interpolate_pose(
+            TORSO_LEFT,
+            scaled_duration(1.2, speed),
+            websocket
+        )
+
+        await asyncio.sleep(
+            scaled_duration(0.3, speed)
+        )
+
+        # STEP 3. 반대쪽으로 천천히 회전
+        await interpolate_pose(
+            TORSO_RIGHT,
+            scaled_duration(2.0, speed),
+            websocket
+        )
+
+        await asyncio.sleep(
+            scaled_duration(0.3, speed)
+        )
+
+        # STEP 4. 기준 자세로 부드럽게 복귀
+        await interpolate_pose(
+            home,
+            scaled_duration(1.2, speed),
+            websocket
+        )
+
+    except asyncio.CancelledError:
+        # 연결 종료 시 허리 회전 모션 중단
+        result = "Motion cancelled"
+        raise
+
+    except Exception as e:
+        result = f"Motion error: {e}"
+        print(result)
+
+    finally:
+        # 모션 종료 상태 및 최종 목표 각도 전달
+        if not websocket.closed:
+            await send_joint_list(websocket)
+
+            await send_motion_status(
+                websocket,
+                False,
+                result
+            )
+
+
+# ========================================
 # 손 흔들기 모션
 # ========================================
-async def play_wave(websocket):
+async def play_wave(websocket, speed):
     result = "Wave motion finished"
 
     try:
         await send_motion_status(
             websocket,
             True,
-            "Wave motion running"
+            f"Wave motion running ({speed:.1f}x)"
         )
 
         # 전체 관절의 기준 자세 가져오기
@@ -302,38 +540,40 @@ async def play_wave(websocket):
         # STEP 1. 기본 자세로 부드럽게 이동
         await interpolate_pose(
             home,
-            1.5,
+            scaled_duration(1.5, speed),
             websocket
         )
 
         # STEP 2. 오른팔을 천천히 들어 올리기
         await interpolate_pose(
             WAVE_READY,
-            2.0,
+            scaled_duration(2.0, speed),
             websocket
         )
 
-        await asyncio.sleep(0.3)
+        await asyncio.sleep(
+            scaled_duration(0.3, speed)
+        )
 
         # STEP 3. 손 흔들기 3회
         for _ in range(3):
 
             await interpolate_pose(
                 WAVE_LEFT,
-                0.6,
+                scaled_duration(0.6, speed),
                 websocket
             )
 
             await interpolate_pose(
                 WAVE_RIGHT,
-                0.6,
+                scaled_duration(0.6, speed),
                 websocket
             )
 
         # STEP 4. 기본 자세로 부드럽게 복귀
         await interpolate_pose(
             home,
-            2.0,
+            scaled_duration(2.0, speed),
             websocket
         )
 
@@ -407,13 +647,40 @@ async def handler(websocket):
 
                 # Home Pose 복귀
                 elif command == "reset":
-                    reset_joints()
-                    await send_joint_list(websocket)
+                    speed = get_motion_speed(data)
+
+                    motion_task = asyncio.create_task(
+                        play_home_pose(websocket, speed)
+                    )
+
+                    client_motion_task = motion_task
 
                 # 손 흔들기 모션 실행
                 elif command == "wave":
+                    speed = get_motion_speed(data)
+
                     motion_task = asyncio.create_task(
-                        play_wave(websocket)
+                        play_wave(websocket, speed)
+                    )
+
+                    client_motion_task = motion_task
+
+                # 양팔 들기 모션 실행
+                elif command == "raise_arms":
+                    speed = get_motion_speed(data)
+
+                    motion_task = asyncio.create_task(
+                        play_raise_arms(websocket, speed)
+                    )
+
+                    client_motion_task = motion_task
+
+                # 허리 좌우 회전 모션 실행
+                elif command == "torso_rotation":
+                    speed = get_motion_speed(data)
+
+                    motion_task = asyncio.create_task(
+                        play_torso_rotation(websocket, speed)
                     )
 
                     client_motion_task = motion_task

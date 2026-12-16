@@ -23,6 +23,9 @@ function App() {
   // 자동 모션 실행 상태
   const [isMoving, setIsMoving] = useState(false)
 
+  // 자동 모션 실행 전에 선택하는 속도
+  const [motionSpeed, setMotionSpeed] = useState(1.0)
+
   // Isaac Sim WebSocket 서버 연결
   useEffect(() => {
     const ws = new WebSocket('ws://127.0.0.1:8765')
@@ -65,7 +68,6 @@ function App() {
       // 전체 관절 정보 수신
       if (data.type === 'joint_list') {
         setJoints(data.joints)
-        setStatus(`${data.joints.length} joints loaded`)
       }
 
       // 개별 관절 목표 각도 업데이트
@@ -126,14 +128,17 @@ function App() {
     )
   }
 
-  // 전체 관절을 Home Pose로 복귀
-  const resetAll = () => {
+  // 전체 관절을 Home Pose로 부드럽게 복귀
+  const returnHome = () => {
     if (
       socket.current?.readyState === WebSocket.OPEN &&
       !isMoving
     ) {
       socket.current.send(
-        JSON.stringify({ type: 'reset' })
+        JSON.stringify({
+          type: 'reset',
+          speed: motionSpeed,
+        })
       )
     }
   }
@@ -145,7 +150,40 @@ function App() {
       !isMoving
     ) {
       socket.current.send(
-        JSON.stringify({ type: 'wave' })
+        JSON.stringify({
+          type: 'wave',
+          speed: motionSpeed,
+        })
+      )
+    }
+  }
+
+  // 양팔 들기 모션 실행 명령
+  const playRaiseArms = () => {
+    if (
+      socket.current?.readyState === WebSocket.OPEN &&
+      !isMoving
+    ) {
+      socket.current.send(
+        JSON.stringify({
+          type: 'raise_arms',
+          speed: motionSpeed,
+        })
+      )
+    }
+  }
+
+  // 허리 좌우 회전 모션 실행 명령
+  const playTorsoRotation = () => {
+    if (
+      socket.current?.readyState === WebSocket.OPEN &&
+      !isMoving
+    ) {
+      socket.current.send(
+        JSON.stringify({
+          type: 'torso_rotation',
+          speed: motionSpeed,
+        })
       )
     }
   }
@@ -195,23 +233,32 @@ function App() {
         </div>
       </header>
 
-      {/* 전체 관절 수 및 초기화 버튼 */}
+      {/* 전체 관절 수 */}
       <div className="toolbar">
         <span>Upper Body · {joints.length} Joints</span>
-
-        <button
-          disabled={
-            !connected || isMoving || joints.length === 0
-          }
-          onClick={resetAll}
-        >
-          Reset All
-        </button>
       </div>
 
       {/* 자동 모션 제어 영역 */}
       <section className="motion-panel">
         <h2>Motion Presets</h2>
+
+        <div className="motion-speed">
+          <label htmlFor="motion-speed">Motion Speed</label>
+
+          <select
+            id="motion-speed"
+            value={motionSpeed}
+            disabled={!connected || isMoving}
+            onChange={(event) =>
+              setMotionSpeed(Number(event.target.value))
+            }
+          >
+            <option value={0.5}>0.5x</option>
+            <option value={1.0}>1.0x</option>
+            <option value={1.5}>1.5x</option>
+            <option value={2.0}>2.0x</option>
+          </select>
+        </div>
 
         <div className="motion-buttons">
           <button
@@ -227,7 +274,25 @@ function App() {
             disabled={
               !connected || isMoving || joints.length === 0
             }
-            onClick={resetAll}
+            onClick={playRaiseArms}
+          >
+            Raise Arms
+          </button>
+
+          <button
+            disabled={
+              !connected || isMoving || joints.length === 0
+            }
+            onClick={playTorsoRotation}
+          >
+            Torso Rotation
+          </button>
+
+          <button
+            disabled={
+              !connected || isMoving || joints.length === 0
+            }
+            onClick={returnHome}
           >
             Home Pose
           </button>

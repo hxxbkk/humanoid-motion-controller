@@ -59,14 +59,41 @@
   font-size: 20px;
 }
 
+/* 모션 실행 전 속도 선택 */
+.motion-speed {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 16px;
+  margin-bottom: 16px;
+}
+
+.motion-speed label {
+  color: #cbd5e1;
+}
+
+.motion-speed select {
+  padding: 8px 12px;
+  background: #0f172a;
+  color: #f8fafc;
+  border: 1px solid #475569;
+  border-radius: 8px;
+}
+
+.motion-speed select:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
 /* 자동 모션 버튼 */
 .motion-buttons {
   display: flex;
+  flex-wrap: wrap;
   gap: 12px;
 }
 
 .motion-buttons button {
-  flex: 1;
+  flex: 1 1 140px;
   background: #2563eb;
 }
 
