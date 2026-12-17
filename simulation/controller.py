@@ -4,6 +4,7 @@ import math
 import websockets
 import omni.usd
 
+from enum import Enum
 from pxr import UsdPhysics
 
 HOST = "127.0.0.1"
@@ -87,6 +88,9 @@ TORSO_RIGHT = {
 # 초당 목표 각도 갱신 횟수
 MOTION_FPS = 30
 
+# 초당 실제 관절 상태 전송 횟수
+FEEDBACK_FPS = 10
+
 # 웹에서 선택 가능한 모션 속도
 MOTION_SPEED_OPTIONS = (
     0.5,
@@ -95,11 +99,55 @@ MOTION_SPEED_OPTIONS = (
     2.0,
 )
 
+
+# 로봇 제어 상태
+class ControllerState(str, Enum):
+    IDLE = "IDLE"
+    MOTION_RUNNING = "MOTION_RUNNING"
+    RETURNING_HOME = "RETURNING_HOME"
+    STOPPED = "STOPPED"
+    ERROR = "ERROR"
+
+
+ACTIVE_STATES = (
+    ControllerState.MOTION_RUNNING,
+    ControllerState.RETURNING_HOME,
+)
+
+COMMANDS_BY_STATE = {
+    ControllerState.IDLE: {
+        "set_joint", "reset", "wave",
+        "raise_arms", "torso_rotation",
+    },
+    ControllerState.MOTION_RUNNING: {"stop_motion"},
+    ControllerState.RETURNING_HOME: {"stop_motion"},
+    ControllerState.STOPPED: {
+        "set_joint", "reset", "wave",
+        "raise_arms", "torso_rotation",
+    },
+    ControllerState.ERROR: {"reset"},
+}
+
+KNOWN_COMMANDS = {
+    command
+    for commands in COMMANDS_BY_STATE.values()
+    for command in commands
+}
+
 # 관절 정보 저장
 joints = {}
 
 # 현재 실행 중인 모션 작업
 motion_task = None
+
+# 현재 로봇 제어 상태
+controller_state = ControllerState.IDLE
+
+# 실제 관절 상태를 읽는 Articulation 객체
+robot_articulation = None
+
+# 웹 제어 관절 이름과 Articulation DOF 인덱스 매핑
+joint_dof_indices = {}
 
 
 # 클라이언트가 전달한 모션 속도 확인
@@ -118,6 +166,11 @@ def get_motion_speed(data):
 # 기존 모션 시간을 선택한 속도에 맞게 변환
 def scaled_duration(duration, speed):
     return duration / speed
+
+
+# 자동 모션 실행 상태 확인
+def is_motion_running():
+    return controller_state in ACTIVE_STATES
 
 
 # ========================================
@@ -192,6 +245,9 @@ def discover_joints():
                 )
             ),
             "target": target,
+            "actual": None,
+            "error": None,
+            "velocity": None,
         }
 
         print(
@@ -200,6 +256,106 @@ def discover_joints():
         )
 
     print(f"Total upper body joints: {len(joints)}")
+
+
+# ========================================
+# 실제 관절 상태 피드백 초기화
+# ========================================
+def initialize_joint_feedback():
+    global robot_articulation, joint_dof_indices
+
+    robot_articulation = None
+    joint_dof_indices = {}
+
+    try:
+        # Isaac Sim 4.5의 현재 Articulation API
+        from isaacsim.core.prims import SingleArticulation
+
+        articulation = SingleArticulation(
+            prim_path=ROBOT_PATH,
+            name="g1_feedback"
+        )
+        articulation.initialize()
+
+        dof_indices = {
+            name: index
+            for index, name in enumerate(
+                articulation.dof_names
+            )
+        }
+
+        joint_dof_indices = {
+            name: dof_indices[name]
+            for name in joints
+            if name in dof_indices
+        }
+
+        missing = sorted(
+            set(joints) - set(joint_dof_indices)
+        )
+
+        if missing:
+            print(
+                "Joint feedback mapping missing: "
+                + ", ".join(missing)
+            )
+
+        if not joint_dof_indices:
+            raise RuntimeError(
+                "No controlled joints matched articulation DOFs"
+            )
+
+        robot_articulation = articulation
+
+        print(
+            "Joint feedback ready: "
+            f"{len(joint_dof_indices)} joints"
+        )
+
+    except Exception as e:
+        print(f"Joint feedback unavailable: {e}")
+
+
+# Articulation에서 실제 각도(rad)와 각속도(rad/s)를 읽어
+# 웹 표시 단위인 degree와 degree/s로 변환
+def read_joint_feedback():
+    if robot_articulation is None:
+        return []
+
+    positions = robot_articulation.get_joint_positions()
+    velocities = robot_articulation.get_joint_velocities()
+
+    if positions is None or velocities is None:
+        raise RuntimeError("Joint feedback is not ready")
+
+    feedback = []
+
+    for name, index in joint_dof_indices.items():
+        actual = math.degrees(float(positions[index]))
+        velocity = math.degrees(float(velocities[index]))
+        target = joints[name]["target"]
+        error = target - actual
+
+        if not all(math.isfinite(value) for value in (
+            actual,
+            velocity,
+            error,
+        )):
+            continue
+
+        joints[name]["actual"] = actual
+        joints[name]["error"] = error
+        joints[name]["velocity"] = velocity
+
+        feedback.append({
+            "name": name,
+            "target": target,
+            "actual": actual,
+            "error": error,
+            "velocity": velocity,
+        })
+
+    return feedback
 
 
 # ========================================
@@ -270,8 +426,84 @@ async def send_motion_status(
         await websocket.send(json.dumps({
             "type": "motion_status",
             "running": running,
+            "state": controller_state.value,
             "message": message
         }))
+
+
+async def send_joint_feedback(websocket):
+    feedback = read_joint_feedback()
+
+    if feedback and not websocket.closed:
+        await websocket.send(json.dumps({
+            "type": "joint_feedback",
+            "joints": feedback
+        }))
+
+
+# 연결된 웹 클라이언트에 실제 관절 상태를 주기적으로 전송
+async def stream_joint_feedback(websocket):
+    error_reported = False
+
+    while not websocket.closed:
+        try:
+            await send_joint_feedback(websocket)
+            error_reported = False
+
+        except asyncio.CancelledError:
+            raise
+
+        except Exception as e:
+            if not error_reported:
+                print(f"Joint feedback error: {e}")
+                error_reported = True
+
+        await asyncio.sleep(1.0 / FEEDBACK_FPS)
+
+
+# 상태를 전환하고 React에 현재 상태 전달
+async def transition_state(
+    websocket, new_state, message
+):
+    global controller_state
+
+    controller_state = new_state
+
+    await send_motion_status(
+        websocket,
+        is_motion_running(),
+        message
+    )
+
+
+# 실행 중인 자동 모션 중단
+async def stop_motion(websocket):
+    global motion_task
+
+    if (
+        motion_task is None
+        or motion_task.done()
+        or not is_motion_running()
+    ):
+        raise ValueError("No motion is running")
+
+    task = motion_task
+    task.cancel()
+
+    await asyncio.gather(
+        task,
+        return_exceptions=True
+    )
+
+    if motion_task is task:
+        motion_task = None
+
+    # 취소 시점의 마지막 목표 각도를 그대로 유지
+    await transition_state(
+        websocket,
+        ControllerState.STOPPED,
+        "Motion stopped - current target held"
+    )
 
 
 # ========================================
@@ -337,14 +569,10 @@ async def interpolate_pose(
 # ========================================
 async def play_home_pose(websocket, speed):
     result = "Home Pose finished"
+    cancelled = False
+    failed = False
 
     try:
-        await send_motion_status(
-            websocket,
-            True,
-            f"Returning to Home Pose ({speed:.1f}x)"
-        )
-
         # 모든 상체 관절을 기준 자세로 부드럽게 복귀
         home = {
             name: info["default"]
@@ -358,11 +586,12 @@ async def play_home_pose(websocket, speed):
         )
 
     except asyncio.CancelledError:
-        # 연결 종료 시 Home Pose 복귀 중단
-        result = "Motion cancelled"
+        # Stop 명령 또는 연결 종료 시 Home Pose 복귀 중단
+        cancelled = True
         raise
 
     except Exception as e:
+        failed = True
         result = f"Motion error: {e}"
         print(result)
 
@@ -371,11 +600,18 @@ async def play_home_pose(websocket, speed):
         if not websocket.closed:
             await send_joint_list(websocket)
 
-            await send_motion_status(
-                websocket,
-                False,
-                result
-            )
+            if failed:
+                await transition_state(
+                    websocket,
+                    ControllerState.ERROR,
+                    result
+                )
+            elif not cancelled:
+                await transition_state(
+                    websocket,
+                    ControllerState.IDLE,
+                    result
+                )
 
 
 # ========================================
@@ -383,14 +619,10 @@ async def play_home_pose(websocket, speed):
 # ========================================
 async def play_raise_arms(websocket, speed):
     result = "Raise Arms motion finished"
+    cancelled = False
+    failed = False
 
     try:
-        await send_motion_status(
-            websocket,
-            True,
-            f"Raise Arms motion running ({speed:.1f}x)"
-        )
-
         home = {
             name: info["default"]
             for name, info in joints.items()
@@ -416,6 +648,12 @@ async def play_raise_arms(websocket, speed):
         )
 
         # STEP 4. 기준 자세로 부드럽게 복귀
+        await transition_state(
+            websocket,
+            ControllerState.RETURNING_HOME,
+            f"Raise Arms returning home ({speed:.1f}x)"
+        )
+
         await interpolate_pose(
             home,
             scaled_duration(2.0, speed),
@@ -423,11 +661,12 @@ async def play_raise_arms(websocket, speed):
         )
 
     except asyncio.CancelledError:
-        # 연결 종료 시 양팔 들기 모션 중단
-        result = "Motion cancelled"
+        # Stop 명령 또는 연결 종료 시 양팔 들기 모션 중단
+        cancelled = True
         raise
 
     except Exception as e:
+        failed = True
         result = f"Motion error: {e}"
         print(result)
 
@@ -436,11 +675,18 @@ async def play_raise_arms(websocket, speed):
         if not websocket.closed:
             await send_joint_list(websocket)
 
-            await send_motion_status(
-                websocket,
-                False,
-                result
-            )
+            if failed:
+                await transition_state(
+                    websocket,
+                    ControllerState.ERROR,
+                    result
+                )
+            elif not cancelled:
+                await transition_state(
+                    websocket,
+                    ControllerState.IDLE,
+                    result
+                )
 
 
 # ========================================
@@ -448,14 +694,10 @@ async def play_raise_arms(websocket, speed):
 # ========================================
 async def play_torso_rotation(websocket, speed):
     result = "Torso Rotation motion finished"
+    cancelled = False
+    failed = False
 
     try:
-        await send_motion_status(
-            websocket,
-            True,
-            f"Torso Rotation motion running ({speed:.1f}x)"
-        )
-
         home = {
             name: info["default"]
             for name, info in joints.items()
@@ -491,6 +733,12 @@ async def play_torso_rotation(websocket, speed):
         )
 
         # STEP 4. 기준 자세로 부드럽게 복귀
+        await transition_state(
+            websocket,
+            ControllerState.RETURNING_HOME,
+            f"Torso Rotation returning home ({speed:.1f}x)"
+        )
+
         await interpolate_pose(
             home,
             scaled_duration(1.2, speed),
@@ -498,11 +746,12 @@ async def play_torso_rotation(websocket, speed):
         )
 
     except asyncio.CancelledError:
-        # 연결 종료 시 허리 회전 모션 중단
-        result = "Motion cancelled"
+        # Stop 명령 또는 연결 종료 시 허리 회전 모션 중단
+        cancelled = True
         raise
 
     except Exception as e:
+        failed = True
         result = f"Motion error: {e}"
         print(result)
 
@@ -511,11 +760,18 @@ async def play_torso_rotation(websocket, speed):
         if not websocket.closed:
             await send_joint_list(websocket)
 
-            await send_motion_status(
-                websocket,
-                False,
-                result
-            )
+            if failed:
+                await transition_state(
+                    websocket,
+                    ControllerState.ERROR,
+                    result
+                )
+            elif not cancelled:
+                await transition_state(
+                    websocket,
+                    ControllerState.IDLE,
+                    result
+                )
 
 
 # ========================================
@@ -523,14 +779,10 @@ async def play_torso_rotation(websocket, speed):
 # ========================================
 async def play_wave(websocket, speed):
     result = "Wave motion finished"
+    cancelled = False
+    failed = False
 
     try:
-        await send_motion_status(
-            websocket,
-            True,
-            f"Wave motion running ({speed:.1f}x)"
-        )
-
         # 전체 관절의 기준 자세 가져오기
         home = {
             name: info["default"]
@@ -571,6 +823,12 @@ async def play_wave(websocket, speed):
             )
 
         # STEP 4. 기본 자세로 부드럽게 복귀
+        await transition_state(
+            websocket,
+            ControllerState.RETURNING_HOME,
+            f"Wave returning home ({speed:.1f}x)"
+        )
+
         await interpolate_pose(
             home,
             scaled_duration(2.0, speed),
@@ -578,11 +836,12 @@ async def play_wave(websocket, speed):
         )
 
     except asyncio.CancelledError:
-        # 연결 종료 시 자동 모션 중단
-        result = "Motion cancelled"
+        # Stop 명령 또는 연결 종료 시 자동 모션 중단
+        cancelled = True
         raise
 
     except Exception as e:
+        failed = True
         result = f"Motion error: {e}"
         print(result)
 
@@ -591,34 +850,48 @@ async def play_wave(websocket, speed):
         if not websocket.closed:
             await send_joint_list(websocket)
 
-            await send_motion_status(
-                websocket,
-                False,
-                result
-            )
+            if failed:
+                await transition_state(
+                    websocket,
+                    ControllerState.ERROR,
+                    result
+                )
+            elif not cancelled:
+                await transition_state(
+                    websocket,
+                    ControllerState.IDLE,
+                    result
+                )
 
 
 # ========================================
 # React 클라이언트 연결 및 명령 처리
 # ========================================
 async def handler(websocket):
-    global motion_task
+    global motion_task, controller_state
 
     client_motion_task = None
+    feedback_task = None
 
     print("React connected")
 
     await send_joint_list(websocket)
 
-    running = (
-        motion_task is not None
-        and not motion_task.done()
-    )
-
     await send_motion_status(
         websocket,
-        running,
-        "Motion running" if running else "Ready"
+        is_motion_running(),
+        {
+            ControllerState.IDLE: "Ready",
+            ControllerState.MOTION_RUNNING: "Motion running",
+            ControllerState.RETURNING_HOME: "Returning home",
+            ControllerState.STOPPED:
+                "Motion stopped - current target held",
+            ControllerState.ERROR: "Controller error",
+        }[controller_state]
+    )
+
+    feedback_task = asyncio.create_task(
+        stream_joint_feedback(websocket)
     )
 
     try:
@@ -628,9 +901,20 @@ async def handler(websocket):
 
                 command = data.get("type")
 
-                # 자동 모션 실행 중 수동 제어 제한
-                if motion_task and not motion_task.done():
-                    raise ValueError("Motion is running")
+                if command not in KNOWN_COMMANDS:
+                    raise ValueError("Unknown command")
+
+                if command not in COMMANDS_BY_STATE[controller_state]:
+                    raise ValueError(
+                        f"Command not allowed in "
+                        f"{controller_state.value} state"
+                    )
+
+                # Stop은 실행 중인 모션보다 먼저 처리
+                if command == "stop_motion":
+                    await stop_motion(websocket)
+                    client_motion_task = None
+                    continue
 
                 # 개별 관절 제어
                 if command == "set_joint":
@@ -645,9 +929,22 @@ async def handler(websocket):
                         "angle": applied
                     }))
 
+                    if controller_state == ControllerState.STOPPED:
+                        await transition_state(
+                            websocket,
+                            ControllerState.IDLE,
+                            "Manual control ready"
+                        )
+
                 # Home Pose 복귀
                 elif command == "reset":
                     speed = get_motion_speed(data)
+
+                    await transition_state(
+                        websocket,
+                        ControllerState.RETURNING_HOME,
+                        f"Returning to Home Pose ({speed:.1f}x)"
+                    )
 
                     motion_task = asyncio.create_task(
                         play_home_pose(websocket, speed)
@@ -659,6 +956,12 @@ async def handler(websocket):
                 elif command == "wave":
                     speed = get_motion_speed(data)
 
+                    await transition_state(
+                        websocket,
+                        ControllerState.MOTION_RUNNING,
+                        f"Wave motion running ({speed:.1f}x)"
+                    )
+
                     motion_task = asyncio.create_task(
                         play_wave(websocket, speed)
                     )
@@ -669,6 +972,12 @@ async def handler(websocket):
                 elif command == "raise_arms":
                     speed = get_motion_speed(data)
 
+                    await transition_state(
+                        websocket,
+                        ControllerState.MOTION_RUNNING,
+                        f"Raise Arms motion running ({speed:.1f}x)"
+                    )
+
                     motion_task = asyncio.create_task(
                         play_raise_arms(websocket, speed)
                     )
@@ -678,6 +987,12 @@ async def handler(websocket):
                 # 허리 좌우 회전 모션 실행
                 elif command == "torso_rotation":
                     speed = get_motion_speed(data)
+
+                    await transition_state(
+                        websocket,
+                        ControllerState.MOTION_RUNNING,
+                        f"Torso Rotation motion running ({speed:.1f}x)"
+                    )
 
                     motion_task = asyncio.create_task(
                         play_torso_rotation(websocket, speed)
@@ -698,6 +1013,14 @@ async def handler(websocket):
                     }))
 
     finally:
+        if feedback_task:
+            feedback_task.cancel()
+
+            await asyncio.gather(
+                feedback_task,
+                return_exceptions=True
+            )
+
         # 연결 종료 시 해당 클라이언트의 모션 중단
         if (
             client_motion_task
@@ -710,6 +1033,11 @@ async def handler(websocket):
                 return_exceptions=True
             )
 
+            if motion_task is client_motion_task:
+                motion_task = None
+
+            controller_state = ControllerState.STOPPED
+
 
 # ========================================
 # WebSocket 서버 실행
@@ -720,6 +1048,8 @@ async def start_server():
     if not joints:
         print("No upper body joints found")
         return
+
+    initialize_joint_feedback()
 
     async with websockets.serve(
         handler,

@@ -9,6 +9,198 @@ interface Joint {
   max: number
   default: number
   target: number
+  actual: number | null
+  error: number | null
+  velocity: number | null
+}
+
+interface JointFeedback {
+  name: string
+  target: number
+  actual: number
+  error: number
+  velocity: number
+}
+
+interface FeedbackSample {
+  timestamp: number
+  target: number
+  actual: number
+  error: number
+  velocity: number
+}
+
+type FeedbackKey =
+  | 'target'
+  | 'actual'
+  | 'error'
+  | 'velocity'
+
+interface ChartSeries {
+  key: FeedbackKey
+  label: string
+  color: string
+}
+
+type ControllerState =
+  | 'IDLE'
+  | 'MOTION_RUNNING'
+  | 'RETURNING_HOME'
+  | 'STOPPED'
+  | 'ERROR'
+
+const MAX_FEEDBACK_SAMPLES = 120
+
+interface FeedbackChartProps {
+  title: string
+  unit: string
+  samples: FeedbackSample[]
+  series: ChartSeries[]
+}
+
+function FeedbackChart({
+  title,
+  unit,
+  samples,
+  series,
+}: FeedbackChartProps) {
+  const width = 600
+  const height = 190
+  const padding = {
+    top: 16,
+    right: 16,
+    bottom: 24,
+    left: 48,
+  }
+
+  const values = samples.flatMap((sample) =>
+    series.map((item) => sample[item.key])
+  )
+
+  let minimum = values.length ? Math.min(...values) : -1
+  let maximum = values.length ? Math.max(...values) : 1
+
+  if (minimum === maximum) {
+    minimum -= 1
+    maximum += 1
+  } else {
+    const margin = (maximum - minimum) * 0.12
+    minimum -= margin
+    maximum += margin
+  }
+
+  const plotWidth = width - padding.left - padding.right
+  const plotHeight = height - padding.top - padding.bottom
+  const range = maximum - minimum
+
+  const x = (index: number) => {
+    if (samples.length <= 1) return padding.left
+
+    return (
+      padding.left +
+      (index / (samples.length - 1)) * plotWidth
+    )
+  }
+
+  const y = (value: number) => {
+    return (
+      padding.top +
+      ((maximum - value) / range) * plotHeight
+    )
+  }
+
+  const zeroY = minimum <= 0 && maximum >= 0
+    ? y(0)
+    : null
+
+  return (
+    <section className="chart-card">
+      <div className="chart-card-header">
+        <h3>{title}</h3>
+
+        <div className="chart-legend">
+          {series.map((item) => (
+            <span key={item.key}>
+              <i style={{ background: item.color }} />
+              {item.label}
+            </span>
+          ))}
+        </div>
+      </div>
+
+      {samples.length === 0 ? (
+        <div className="chart-empty">
+          Waiting for joint feedback...
+        </div>
+      ) : (
+        <svg
+          className="feedback-chart"
+          viewBox={`0 0 ${width} ${height}`}
+          role="img"
+          aria-label={`${title} real-time chart`}
+        >
+          <line
+            className="chart-grid-line"
+            x1={padding.left}
+            x2={width - padding.right}
+            y1={padding.top}
+            y2={padding.top}
+          />
+          <line
+            className="chart-grid-line"
+            x1={padding.left}
+            x2={width - padding.right}
+            y1={height - padding.bottom}
+            y2={height - padding.bottom}
+          />
+
+          {zeroY !== null && (
+            <line
+              className="chart-zero-line"
+              x1={padding.left}
+              x2={width - padding.right}
+              y1={zeroY}
+              y2={zeroY}
+            />
+          )}
+
+          <text
+            className="chart-axis-label"
+            x={padding.left - 8}
+            y={padding.top + 4}
+            textAnchor="end"
+          >
+            {maximum.toFixed(1)}{unit}
+          </text>
+          <text
+            className="chart-axis-label"
+            x={padding.left - 8}
+            y={height - padding.bottom + 4}
+            textAnchor="end"
+          >
+            {minimum.toFixed(1)}{unit}
+          </text>
+
+          {series.map((item) => (
+            <polyline
+              key={item.key}
+              fill="none"
+              stroke={item.color}
+              strokeWidth="2.5"
+              strokeLinejoin="round"
+              strokeLinecap="round"
+              points={samples
+                .map(
+                  (sample, index) =>
+                    `${x(index)},${y(sample[item.key])}`
+                )
+                .join(' ')}
+            />
+          ))}
+        </svg>
+      )}
+    </section>
+  )
 }
 
 function App() {
@@ -19,9 +211,15 @@ function App() {
   const [connected, setConnected] = useState(false)
   const [joints, setJoints] = useState<Joint[]>([])
   const [status, setStatus] = useState('')
+  const [selectedJoint, setSelectedJoint] = useState('')
+  const [feedbackHistory, setFeedbackHistory] = useState<
+    Record<string, FeedbackSample[]>
+  >({})
 
   // 자동 모션 실행 상태
   const [isMoving, setIsMoving] = useState(false)
+  const [controllerState, setControllerState] =
+    useState<ControllerState>('IDLE')
 
   // 자동 모션 실행 전에 선택하는 속도
   const [motionSpeed, setMotionSpeed] = useState(1.0)
@@ -47,6 +245,7 @@ function App() {
 
       setConnected(false)
       setIsMoving(false)
+      setControllerState('STOPPED')
       setStatus('Connection closed')
     }
 
@@ -56,6 +255,7 @@ function App() {
 
       setConnected(false)
       setIsMoving(false)
+      setControllerState('STOPPED')
       setStatus('Connection error')
     }
 
@@ -67,7 +267,28 @@ function App() {
 
       // 전체 관절 정보 수신
       if (data.type === 'joint_list') {
-        setJoints(data.joints)
+        const nextJoints = data.joints.map((joint: Joint) => ({
+          ...joint,
+          actual: joint.actual ?? null,
+          error: joint.error ?? null,
+          velocity: joint.velocity ?? null,
+        }))
+
+        setJoints(nextJoints)
+        setSelectedJoint((prev) => {
+          const selectionExists = nextJoints.some(
+            (joint: Joint) => joint.name === prev
+          )
+
+          if (selectionExists) return prev
+
+          return (
+            nextJoints.find(
+              (joint: Joint) =>
+                joint.name === 'right_elbow_pitch_joint'
+            )?.name ?? nextJoints[0]?.name ?? ''
+          )
+        })
       }
 
       // 개별 관절 목표 각도 업데이트
@@ -81,9 +302,55 @@ function App() {
         )
       }
 
+      // Isaac Sim Articulation에서 읽은 실제 관절 상태
+      if (data.type === 'joint_feedback') {
+        const timestamp = Date.now()
+        const feedbackByName = new Map<string, JointFeedback>(
+          data.joints.map((feedback: JointFeedback) => [
+            feedback.name,
+            feedback,
+          ])
+        )
+
+        setJoints((prev) =>
+          prev.map((joint) => {
+            const feedback = feedbackByName.get(joint.name)
+
+            return feedback
+              ? { ...joint, ...feedback }
+              : joint
+          })
+        )
+
+        setFeedbackHistory((prev) => {
+          const next = { ...prev }
+
+          data.joints.forEach((feedback: JointFeedback) => {
+            const samples = prev[feedback.name] ?? []
+
+            next[feedback.name] = [
+              ...samples,
+              {
+                timestamp,
+                target: feedback.target,
+                actual: feedback.actual,
+                error: feedback.error,
+                velocity: feedback.velocity,
+              },
+            ].slice(-MAX_FEEDBACK_SAMPLES)
+          })
+
+          return next
+        })
+      }
+
       // 자동 모션 실행 상태 수신
       if (data.type === 'motion_status') {
         setIsMoving(data.running)
+        setControllerState(
+          data.state ??
+            (data.running ? 'MOTION_RUNNING' : 'IDLE')
+        )
         setStatus(data.message)
       }
 
@@ -104,7 +371,8 @@ function App() {
   const moveJoint = (name: string, angle: number) => {
     if (
       socket.current?.readyState !== WebSocket.OPEN ||
-      isMoving
+      isMoving ||
+      controllerState === 'ERROR'
     ) {
       return
     }
@@ -188,12 +456,38 @@ function App() {
     }
   }
 
+  // 현재 자동 모션을 즉시 중단하고 마지막 목표 자세 유지
+  const stopMotion = () => {
+    if (
+      socket.current?.readyState === WebSocket.OPEN &&
+      isMoving
+    ) {
+      socket.current.send(
+        JSON.stringify({ type: 'stop_motion' })
+      )
+    }
+  }
+
   // 관절 이름을 화면에 표시하기 좋은 형태로 변환
   const formatName = (name: string) => {
     return name
       .replace(/^(left_|right_)/, '')
       .replace(/_joint$/, '')
       .replace(/_/g, ' ')
+  }
+
+  const formatFeedback = (
+    value: number | null,
+    unit: string
+  ) => {
+    return value === null ? '—' : `${value.toFixed(1)}${unit}`
+  }
+
+  const formatJointOption = (name: string) => {
+    return name
+      .replace(/_joint$/, '')
+      .replace(/_/g, ' ')
+      .replace(/\b\w/g, (letter) => letter.toUpperCase())
   }
 
   // 관절을 왼팔, 오른팔, 허리로 분류
@@ -220,6 +514,23 @@ function App() {
     },
   ]
 
+  const canRunPreset =
+    connected &&
+    !isMoving &&
+    joints.length > 0 &&
+    controllerState !== 'ERROR'
+
+  const canReturnHome =
+    connected && !isMoving && joints.length > 0
+
+  const canUseManualControl =
+    connected &&
+    !isMoving &&
+    controllerState !== 'ERROR'
+
+  const selectedSamples =
+    feedbackHistory[selectedJoint] ?? []
+
   return (
     <main className="controller">
 
@@ -242,6 +553,13 @@ function App() {
       <section className="motion-panel">
         <h2>Motion Presets</h2>
 
+        <div
+          className={`controller-state state-${controllerState.toLowerCase()}`}
+        >
+          <span>Controller State</span>
+          <strong>{controllerState}</strong>
+        </div>
+
         <div className="motion-speed">
           <label htmlFor="motion-speed">Motion Speed</label>
 
@@ -262,41 +580,41 @@ function App() {
 
         <div className="motion-buttons">
           <button
-            disabled={
-              !connected || isMoving || joints.length === 0
-            }
+            disabled={!canRunPreset}
             onClick={playWave}
           >
             👋 Wave
           </button>
 
           <button
-            disabled={
-              !connected || isMoving || joints.length === 0
-            }
+            disabled={!canRunPreset}
             onClick={playRaiseArms}
           >
             Raise Arms
           </button>
 
           <button
-            disabled={
-              !connected || isMoving || joints.length === 0
-            }
+            disabled={!canRunPreset}
             onClick={playTorsoRotation}
           >
             Torso Rotation
           </button>
 
           <button
-            disabled={
-              !connected || isMoving || joints.length === 0
-            }
+            disabled={!canReturnHome}
             onClick={returnHome}
           >
             Home Pose
           </button>
         </div>
+
+        <button
+          className="stop-motion"
+          disabled={!connected || !isMoving}
+          onClick={stopMotion}
+        >
+          Stop Motion
+        </button>
 
         {/* 현재 모션 실행 상태 */}
         <p>
@@ -304,8 +622,87 @@ function App() {
             ? 'Disconnected'
             : isMoving
               ? 'Motion Running...'
-              : 'Ready'}
+              : controllerState === 'STOPPED'
+                ? 'Stopped · Manual control available'
+                : controllerState === 'ERROR'
+                  ? 'Error · Use Home Pose to recover'
+                  : 'Ready'}
         </p>
+      </section>
+
+      {/* 선택한 관절의 최근 실시간 피드백 그래프 */}
+      <section className="feedback-panel">
+        <div className="feedback-panel-header">
+          <div>
+            <h2>Joint Feedback</h2>
+            <p>
+              Recent 12 seconds · 10 Hz · 120 sample limit
+            </p>
+          </div>
+
+          <label>
+            <span>Joint</span>
+            <select
+              value={selectedJoint}
+              disabled={joints.length === 0}
+              onChange={(event) =>
+                setSelectedJoint(event.target.value)
+              }
+            >
+              {joints.map((joint) => (
+                <option key={joint.name} value={joint.name}>
+                  {formatJointOption(joint.name)}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+
+        <div className="chart-grid">
+          <FeedbackChart
+            title="Position"
+            unit="°"
+            samples={selectedSamples}
+            series={[
+              {
+                key: 'target',
+                label: 'Target',
+                color: '#60a5fa',
+              },
+              {
+                key: 'actual',
+                label: 'Actual',
+                color: '#4ade80',
+              },
+            ]}
+          />
+
+          <FeedbackChart
+            title="Position Error"
+            unit="°"
+            samples={selectedSamples}
+            series={[
+              {
+                key: 'error',
+                label: 'Error',
+                color: '#fbbf24',
+              },
+            ]}
+          />
+
+          <FeedbackChart
+            title="Joint Velocity"
+            unit="°/s"
+            samples={selectedSamples}
+            series={[
+              {
+                key: 'velocity',
+                label: 'Velocity',
+                color: '#c084fc',
+              },
+            ]}
+          />
+        </div>
       </section>
 
       {/* 관절별 수동 제어 영역 */}
@@ -322,10 +719,34 @@ function App() {
               <div className="joint-item" key={joint.name}>
                 <div className="joint-header">
                   <span>{formatName(joint.name)}</span>
+                </div>
 
-                  <strong>
-                    {joint.target.toFixed(1)}°
-                  </strong>
+                <div className="joint-feedback">
+                  <div>
+                    <span>Target</span>
+                    <strong>{joint.target.toFixed(1)}°</strong>
+                  </div>
+
+                  <div>
+                    <span>Actual</span>
+                    <strong>
+                      {formatFeedback(joint.actual, '°')}
+                    </strong>
+                  </div>
+
+                  <div>
+                    <span>Error</span>
+                    <strong className="error-value">
+                      {formatFeedback(joint.error, '°')}
+                    </strong>
+                  </div>
+
+                  <div>
+                    <span>Velocity</span>
+                    <strong>
+                      {formatFeedback(joint.velocity, '°/s')}
+                    </strong>
+                  </div>
                 </div>
 
                 {/* 자동 모션 실행 중에는 수동 제어 제한 */}
@@ -335,7 +756,7 @@ function App() {
                   max={joint.max}
                   step={0.1}
                   value={joint.target}
-                  disabled={!connected || isMoving}
+                  disabled={!canUseManualControl}
                   onChange={(e) =>
                     moveJoint(
                       joint.name,
