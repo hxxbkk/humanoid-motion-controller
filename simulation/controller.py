@@ -91,6 +91,11 @@ MOTION_FPS = 30
 # 초당 실제 관절 상태 전송 횟수
 FEEDBACK_FPS = 10
 
+# 웹 미리보기용 Isaac Sim 뷰포트 전송 설정
+VIEWPORT_FPS = 2
+VIEWPORT_MAX_SIZE = (640, 360)
+VIEWPORT_JPEG_QUALITY = 60
+
 # 웹에서 선택 가능한 모션 속도
 MOTION_SPEED_OPTIONS = (
     0.5,
@@ -176,6 +181,17 @@ def is_motion_running():
 # ========================================
 # 상체 관절 자동 탐색
 # ========================================
+def read_drive_number(attribute):
+    value = attribute.Get()
+
+    if value is None:
+        return None
+
+    value = float(value)
+
+    return value if math.isfinite(value) else None
+
+
 def discover_joints():
     stage = omni.usd.get_context().get_stage()
 
@@ -231,6 +247,29 @@ def discover_joints():
 
         target = max(lower, min(upper, target))
 
+        # 현재 USD Angular Drive 설정을 읽기만 한다.
+        # 제어 성능 비교 전에는 기존 게인을 변경하지 않는다.
+        stiffness = read_drive_number(
+            drive.GetStiffnessAttr()
+        )
+        damping = read_drive_number(
+            drive.GetDampingAttr()
+        )
+        max_force_value = drive.GetMaxForceAttr().Get()
+        max_force_unlimited = (
+            max_force_value is not None
+            and math.isinf(float(max_force_value))
+        )
+        max_force = read_drive_number(
+            drive.GetMaxForceAttr()
+        )
+        drive_type_value = drive.GetTypeAttr().Get()
+        drive_type = (
+            str(drive_type_value)
+            if drive_type_value is not None
+            else "unknown"
+        )
+
         # 관절 정보 및 기준 자세 저장
         joints[name] = {
             "name": name,
@@ -248,6 +287,13 @@ def discover_joints():
             "actual": None,
             "error": None,
             "velocity": None,
+            "drive": {
+                "type": drive_type,
+                "stiffness": stiffness,
+                "damping": damping,
+                "maxForce": max_force,
+                "maxForceUnlimited": max_force_unlimited,
+            },
         }
 
         print(
@@ -459,6 +505,116 @@ async def stream_joint_feedback(websocket):
                 error_reported = True
 
         await asyncio.sleep(1.0 / FEEDBACK_FPS)
+
+
+# 현재 Isaac Sim 뷰포트를 작은 JPEG 이미지로 변환한다.
+async def capture_viewport_frame():
+    import base64
+    import ctypes
+    import io
+
+    from PIL import Image
+    from omni.kit.viewport.utility import (
+        capture_viewport_to_buffer,
+        get_active_viewport,
+    )
+
+    encoded_frame = None
+    frame_size = None
+
+    def on_capture(
+        buffer,
+        buffer_size,
+        width,
+        height,
+        byte_format,
+    ):
+        nonlocal encoded_frame, frame_size
+
+        ctypes.pythonapi.PyCapsule_GetPointer.restype = (
+            ctypes.POINTER(ctypes.c_byte * buffer_size)
+        )
+        ctypes.pythonapi.PyCapsule_GetPointer.argtypes = [
+            ctypes.py_object,
+            ctypes.c_char_p,
+        ]
+
+        pointer = ctypes.pythonapi.PyCapsule_GetPointer(
+            buffer,
+            None,
+        )
+        image = Image.frombytes(
+            "RGBA",
+            (width, height),
+            bytes(pointer.contents),
+        )
+        image.thumbnail(
+            VIEWPORT_MAX_SIZE,
+            Image.Resampling.LANCZOS,
+        )
+        image = image.convert("RGB")
+
+        output = io.BytesIO()
+        image.save(
+            output,
+            format="JPEG",
+            quality=VIEWPORT_JPEG_QUALITY,
+            optimize=True,
+        )
+
+        encoded_frame = base64.b64encode(
+            output.getvalue()
+        ).decode("ascii")
+        frame_size = image.size
+
+    viewport = get_active_viewport()
+
+    if viewport is None:
+        raise RuntimeError("Active viewport not found")
+
+    capture = capture_viewport_to_buffer(
+        viewport,
+        on_capture,
+    )
+    await capture.wait_for_result()
+
+    if encoded_frame is None or frame_size is None:
+        raise RuntimeError("Viewport capture returned no image")
+
+    return encoded_frame, frame_size
+
+
+# 연결된 로컬 웹 클라이언트에 저속 미리보기 프레임 전송
+async def stream_viewport(websocket):
+    error_reported = False
+
+    while not websocket.closed:
+        try:
+            frame, (width, height) = (
+                await capture_viewport_frame()
+            )
+
+            if not websocket.closed:
+                await websocket.send(json.dumps({
+                    "type": "viewport_frame",
+                    "image": (
+                        "data:image/jpeg;base64," + frame
+                    ),
+                    "width": width,
+                    "height": height,
+                }))
+
+            error_reported = False
+
+        except asyncio.CancelledError:
+            raise
+
+        except Exception as e:
+            if not error_reported:
+                print(f"Viewport stream unavailable: {e}")
+                error_reported = True
+
+        await asyncio.sleep(1.0 / VIEWPORT_FPS)
 
 
 # 상태를 전환하고 React에 현재 상태 전달
@@ -872,6 +1028,7 @@ async def handler(websocket):
 
     client_motion_task = None
     feedback_task = None
+    viewport_task = None
 
     print("React connected")
 
@@ -892,6 +1049,10 @@ async def handler(websocket):
 
     feedback_task = asyncio.create_task(
         stream_joint_feedback(websocket)
+    )
+
+    viewport_task = asyncio.create_task(
+        stream_viewport(websocket)
     )
 
     try:
@@ -1013,6 +1174,14 @@ async def handler(websocket):
                     }))
 
     finally:
+        if viewport_task:
+            viewport_task.cancel()
+
+            await asyncio.gather(
+                viewport_task,
+                return_exceptions=True
+            )
+
         if feedback_task:
             feedback_task.cancel()
 

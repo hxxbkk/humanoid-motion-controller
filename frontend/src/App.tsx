@@ -12,6 +12,15 @@ interface Joint {
   actual: number | null
   error: number | null
   velocity: number | null
+  drive?: DriveSettings
+}
+
+interface DriveSettings {
+  type: string
+  stiffness: number | null
+  damping: number | null
+  maxForce: number | null
+  maxForceUnlimited: boolean
 }
 
 interface JointFeedback {
@@ -28,6 +37,27 @@ interface FeedbackSample {
   actual: number
   error: number
   velocity: number
+}
+
+interface PerformanceTracker {
+  lastTarget: number
+  changing: boolean
+  tracking: boolean
+  stableSamples: number
+  startTime: number
+  startActual: number
+  finalTarget: number
+  maximumActual: number
+  minimumActual: number
+  settledSamples: number
+  settledWindowStart: number
+}
+
+interface MotionPerformance {
+  overshoot: number | null
+  settlingTime: number
+  finalError: number
+  target: number
 }
 
 type FeedbackKey =
@@ -50,6 +80,124 @@ type ControllerState =
   | 'ERROR'
 
 const MAX_FEEDBACK_SAMPLES = 120
+const TARGET_CHANGE_EPSILON = 0.05
+const STABLE_TARGET_SAMPLES = 2
+const SETTLING_TOLERANCE = 1.0
+const SETTLING_CONFIRM_SAMPLES = 5
+const MINIMUM_STEP_SIZE = 0.5
+const APP_MODE = new URLSearchParams(window.location.search).get(
+  'mode'
+) ?? import.meta.env.VITE_APP_MODE ?? (
+  import.meta.env.PROD ? 'demo' : 'live'
+)
+const IS_DEMO_MODE = APP_MODE === 'demo'
+
+function updatePerformanceTracker(
+  trackers: Record<string, PerformanceTracker>,
+  feedback: JointFeedback,
+  timestamp: number
+): MotionPerformance | null {
+  const tracker = trackers[feedback.name]
+
+  if (!tracker) {
+    trackers[feedback.name] = {
+      lastTarget: feedback.target,
+      changing: false,
+      tracking: false,
+      stableSamples: 0,
+      startTime: timestamp,
+      startActual: feedback.actual,
+      finalTarget: feedback.target,
+      maximumActual: feedback.actual,
+      minimumActual: feedback.actual,
+      settledSamples: 0,
+      settledWindowStart: 0,
+    }
+
+    return null
+  }
+
+  const targetChanged =
+    Math.abs(feedback.target - tracker.lastTarget) >
+    TARGET_CHANGE_EPSILON
+
+  if (targetChanged) {
+    if (!tracker.changing) {
+      tracker.startTime = timestamp
+      tracker.startActual = feedback.actual
+      tracker.maximumActual = feedback.actual
+      tracker.minimumActual = feedback.actual
+    }
+
+    tracker.changing = true
+    tracker.tracking = false
+    tracker.stableSamples = 0
+    tracker.settledSamples = 0
+    tracker.settledWindowStart = 0
+    tracker.lastTarget = feedback.target
+  } else if (tracker.changing) {
+    tracker.stableSamples += 1
+
+    if (tracker.stableSamples >= STABLE_TARGET_SAMPLES) {
+      tracker.changing = false
+      tracker.tracking = true
+      tracker.finalTarget = feedback.target
+      tracker.settledSamples = 0
+      tracker.settledWindowStart = 0
+    }
+  }
+
+  if (!tracker.changing && !tracker.tracking) {
+    return null
+  }
+
+  tracker.maximumActual = Math.max(
+    tracker.maximumActual,
+    feedback.actual
+  )
+  tracker.minimumActual = Math.min(
+    tracker.minimumActual,
+    feedback.actual
+  )
+
+  if (!tracker.tracking) return null
+
+  if (Math.abs(feedback.error) <= SETTLING_TOLERANCE) {
+    if (tracker.settledSamples === 0) {
+      tracker.settledWindowStart = timestamp
+    }
+
+    tracker.settledSamples += 1
+  } else {
+    tracker.settledSamples = 0
+    tracker.settledWindowStart = 0
+  }
+
+  if (tracker.settledSamples < SETTLING_CONFIRM_SAMPLES) {
+    return null
+  }
+
+  const stepSize = tracker.finalTarget - tracker.startActual
+  let overshoot: number | null = null
+
+  if (Math.abs(stepSize) >= MINIMUM_STEP_SIZE) {
+    const beyondTarget = stepSize > 0
+      ? Math.max(0, tracker.maximumActual - tracker.finalTarget)
+      : Math.max(0, tracker.finalTarget - tracker.minimumActual)
+
+    overshoot = (beyondTarget / Math.abs(stepSize)) * 100
+  }
+
+  tracker.tracking = false
+
+  return {
+    overshoot,
+    settlingTime:
+      (tracker.settledWindowStart - tracker.startTime) / 1000,
+    finalError: Math.abs(feedback.error),
+    target: tracker.finalTarget,
+  }
+}
 
 interface FeedbackChartProps {
   title: string
@@ -206,15 +354,24 @@ function FeedbackChart({
 function App() {
   // WebSocket 연결 객체 유지
   const socket = useRef<WebSocket | null>(null)
+  const performanceTrackers = useRef<
+    Record<string, PerformanceTracker>
+  >({})
 
   // 연결 상태 및 관절 정보 관리
   const [connected, setConnected] = useState(false)
   const [joints, setJoints] = useState<Joint[]>([])
-  const [status, setStatus] = useState('')
+  const [status, setStatus] = useState(
+    IS_DEMO_MODE ? 'Recorded Isaac Sim demonstration' : ''
+  )
   const [selectedJoint, setSelectedJoint] = useState('')
   const [feedbackHistory, setFeedbackHistory] = useState<
     Record<string, FeedbackSample[]>
   >({})
+  const [performanceByJoint, setPerformanceByJoint] = useState<
+    Record<string, MotionPerformance>
+  >({})
+  const [viewportFrame, setViewportFrame] = useState('')
 
   // 자동 모션 실행 상태
   const [isMoving, setIsMoving] = useState(false)
@@ -226,6 +383,10 @@ function App() {
 
   // Isaac Sim WebSocket 서버 연결
   useEffect(() => {
+    if (IS_DEMO_MODE) {
+      return
+    }
+
     const ws = new WebSocket('ws://127.0.0.1:8765')
 
     socket.current = ws
@@ -305,6 +466,10 @@ function App() {
       // Isaac Sim Articulation에서 읽은 실제 관절 상태
       if (data.type === 'joint_feedback') {
         const timestamp = Date.now()
+        const performanceUpdates: Record<
+          string,
+          MotionPerformance
+        > = {}
         const feedbackByName = new Map<string, JointFeedback>(
           data.joints.map((feedback: JointFeedback) => [
             feedback.name,
@@ -321,6 +486,25 @@ function App() {
               : joint
           })
         )
+
+        data.joints.forEach((feedback: JointFeedback) => {
+          const result = updatePerformanceTracker(
+            performanceTrackers.current,
+            feedback,
+            timestamp
+          )
+
+          if (result) {
+            performanceUpdates[feedback.name] = result
+          }
+        })
+
+        if (Object.keys(performanceUpdates).length > 0) {
+          setPerformanceByJoint((prev) => ({
+            ...prev,
+            ...performanceUpdates,
+          }))
+        }
 
         setFeedbackHistory((prev) => {
           const next = { ...prev }
@@ -352,6 +536,11 @@ function App() {
             (data.running ? 'MOTION_RUNNING' : 'IDLE')
         )
         setStatus(data.message)
+      }
+
+      // Isaac Sim의 현재 뷰포트 미리보기 프레임
+      if (data.type === 'viewport_frame') {
+        setViewportFrame(data.image)
       }
 
       // 서버 오류 메시지 수신
@@ -531,23 +720,89 @@ function App() {
   const selectedSamples =
     feedbackHistory[selectedJoint] ?? []
 
+  const selectedJointInfo = joints.find(
+    (joint) => joint.name === selectedJoint
+  )
+
+  const selectedPerformance = performanceByJoint[selectedJoint]
+
+  const formatDriveValue = (value: number | null) => {
+    if (value === null) return '—'
+
+    return value.toLocaleString(undefined, {
+      maximumFractionDigits: 2,
+    })
+  }
+
   return (
     <main className="controller">
 
       {/* 프로젝트 제목 및 연결 상태 */}
       <header className="header">
-        <h1>Humanoid Motion Controller</h1>
-        <p>Unitree G1 · Isaac Sim</p>
+        <div>
+          <h1>Humanoid Motion Controller</h1>
+          <p>Unitree G1 · Isaac Sim</p>
+        </div>
 
-        <div className={connected ? 'online' : 'offline'}>
-          {connected ? '● Connected' : '● Disconnected'}
+        <div
+          className={
+            IS_DEMO_MODE
+              ? 'demo-status'
+              : connected
+                ? 'online'
+                : 'offline'
+          }
+        >
+          {IS_DEMO_MODE
+            ? '● Demo Mode'
+            : connected
+              ? '● Connected'
+              : '● Disconnected'}
         </div>
       </header>
 
-      {/* 전체 관절 수 */}
-      <div className="toolbar">
-        <span>Upper Body · {joints.length} Joints</span>
-      </div>
+      {/* 배포 환경에서는 녹화 영상, 로컬에서는 제어 연결 안내 */}
+      <section className="simulation-viewer">
+        {IS_DEMO_MODE ? (
+          <video
+            src="/humanoid-demo.webm"
+            autoPlay
+            loop
+            muted
+            playsInline
+            controls
+          />
+        ) : (
+          viewportFrame ? (
+            <img
+              src={viewportFrame}
+              alt="Live Isaac Sim viewport"
+            />
+          ) : (
+            <div className="live-viewer-placeholder">
+              <strong>Waiting for Isaac Sim Viewport</strong>
+              <span>
+                Start or restart the controller in Isaac Sim.
+              </span>
+            </div>
+          )
+        )}
+
+        <div className="viewer-footer">
+          <span>
+            {IS_DEMO_MODE
+              ? '● Demo Playback'
+              : connected
+                ? '● Live Controller'
+                : '● Waiting for Isaac Sim'}
+          </span>
+          <small>
+            {IS_DEMO_MODE
+              ? 'Recorded simulation'
+              : 'WebSocket control'}
+          </small>
+        </div>
+      </section>
 
       {/* 자동 모션 제어 영역 */}
       <section className="motion-panel">
@@ -618,7 +873,9 @@ function App() {
 
         {/* 현재 모션 실행 상태 */}
         <p>
-          {!connected
+          {IS_DEMO_MODE
+            ? 'Controls are available in Local Live Mode'
+            : !connected
             ? 'Disconnected'
             : isMoving
               ? 'Motion Running...'
@@ -629,6 +886,22 @@ function App() {
                   : 'Ready'}
         </p>
       </section>
+
+      <details className="advanced-control">
+        <summary>
+          <span>⚙ Advanced Joint Control</span>
+          <small>
+            {IS_DEMO_MODE
+              ? 'Local Live Mode'
+              : `${joints.length} joints`}
+          </small>
+        </summary>
+
+        <div className="advanced-content">
+          <div className="toolbar">
+            <span>Upper Body · {joints.length} Joints</span>
+            <strong>{controllerState}</strong>
+          </div>
 
       {/* 선택한 관절의 최근 실시간 피드백 그래프 */}
       <section className="feedback-panel">
@@ -656,6 +929,86 @@ function App() {
               ))}
             </select>
           </label>
+        </div>
+
+        <div className="drive-summary">
+          <div>
+            <span>Drive Type</span>
+            <strong>
+              {selectedJointInfo?.drive?.type ?? '—'}
+            </strong>
+          </div>
+
+          <div>
+            <span>Stiffness</span>
+            <strong>
+              {formatDriveValue(
+                selectedJointInfo?.drive?.stiffness ?? null
+              )}
+            </strong>
+          </div>
+
+          <div>
+            <span>Damping</span>
+            <strong>
+              {formatDriveValue(
+                selectedJointInfo?.drive?.damping ?? null
+              )}
+            </strong>
+          </div>
+
+          <div>
+            <span>Force Limit</span>
+            <strong>
+              {selectedJointInfo?.drive?.maxForceUnlimited
+                ? 'Unlimited'
+                : formatDriveValue(
+                    selectedJointInfo?.drive?.maxForce ?? null
+                  )}
+            </strong>
+          </div>
+        </div>
+
+        <div className="performance-header">
+          <h3>Motion Performance</h3>
+
+          <span>
+            {selectedPerformance
+              ? `Target ${selectedPerformance.target.toFixed(1)}°`
+              : '±1° · 0.5s settling rule'}
+          </span>
+        </div>
+
+        <div className="performance-summary">
+          <div>
+            <span>Overshoot</span>
+            <strong>
+              {!selectedPerformance
+                ? '—'
+                : selectedPerformance.overshoot === null
+                  ? 'N/A'
+                  : `${selectedPerformance.overshoot.toFixed(1)}%`}
+            </strong>
+          </div>
+
+          <div>
+            <span>Settling Time</span>
+            <strong>
+              {selectedPerformance
+                ? `${selectedPerformance.settlingTime.toFixed(2)}s`
+                : '—'}
+            </strong>
+          </div>
+
+          <div>
+            <span>Final Error</span>
+            <strong>
+              {selectedPerformance
+                ? `${selectedPerformance.finalError.toFixed(2)}°`
+                : '—'}
+            </strong>
+          </div>
+
         </div>
 
         <div className="chart-grid">
@@ -775,6 +1128,8 @@ function App() {
           </section>
         ))}
       </div>
+        </div>
+      </details>
 
       {/* 서버에서 전달받은 처리 결과 */}
       <p className="status">{status}</p>
