@@ -79,6 +79,30 @@ type ControllerState =
   | 'STOPPED'
   | 'ERROR'
 
+type DemoMotion = 'wave' | 'raiseArms' | 'torsoRotation' | 'home'
+
+const DEMO_MOTIONS: Record<
+  DemoMotion,
+  { label: string; src: string }
+> = {
+  wave: {
+    label: 'Wave',
+    src: '/demo-wave.webm',
+  },
+  raiseArms: {
+    label: 'Raise Arms',
+    src: '/demo-raise-arms.webm',
+  },
+  torsoRotation: {
+    label: 'Torso Rotation',
+    src: '/demo-torso-rotation.webm',
+  },
+  home: {
+    label: 'Home Pose',
+    src: '/demo-home.webm',
+  },
+}
+
 const MAX_FEEDBACK_SAMPLES = 120
 const TARGET_CHANGE_EPSILON = 0.05
 const STABLE_TARGET_SAMPLES = 2
@@ -354,6 +378,7 @@ function FeedbackChart({
 function App() {
   // WebSocket 연결 객체 유지
   const socket = useRef<WebSocket | null>(null)
+  const demoVideo = useRef<HTMLVideoElement | null>(null)
   const performanceTrackers = useRef<
     Record<string, PerformanceTracker>
   >({})
@@ -372,6 +397,9 @@ function App() {
     Record<string, MotionPerformance>
   >({})
   const [viewportFrame, setViewportFrame] = useState('')
+  const [demoMotion, setDemoMotion] =
+    useState<DemoMotion>('wave')
+  const [demoPlaybackKey, setDemoPlaybackKey] = useState(0)
 
   // 자동 모션 실행 상태
   const [isMoving, setIsMoving] = useState(false)
@@ -380,6 +408,22 @@ function App() {
 
   // 자동 모션 실행 전에 선택하는 속도
   const [motionSpeed, setMotionSpeed] = useState(1.0)
+
+  const playDemoMotion = (motion: DemoMotion) => {
+    const demo = DEMO_MOTIONS[motion]
+
+    setDemoMotion(motion)
+    setDemoPlaybackKey((key) => key + 1)
+    setIsMoving(true)
+    setControllerState('MOTION_RUNNING')
+    setStatus(`Playing ${demo.label} demonstration`)
+  }
+
+  const finishDemoMotion = () => {
+    setIsMoving(false)
+    setControllerState('IDLE')
+    setStatus(`${DEMO_MOTIONS[demoMotion].label} demonstration complete`)
+  }
 
   // Isaac Sim WebSocket 서버 연결
   useEffect(() => {
@@ -587,6 +631,11 @@ function App() {
 
   // 전체 관절을 Home Pose로 부드럽게 복귀
   const returnHome = () => {
+    if (IS_DEMO_MODE) {
+      playDemoMotion('home')
+      return
+    }
+
     if (
       socket.current?.readyState === WebSocket.OPEN &&
       !isMoving
@@ -602,6 +651,11 @@ function App() {
 
   // 손 흔들기 모션 실행 명령
   const playWave = () => {
+    if (IS_DEMO_MODE) {
+      playDemoMotion('wave')
+      return
+    }
+
     if (
       socket.current?.readyState === WebSocket.OPEN &&
       !isMoving
@@ -617,6 +671,11 @@ function App() {
 
   // 양팔 들기 모션 실행 명령
   const playRaiseArms = () => {
+    if (IS_DEMO_MODE) {
+      playDemoMotion('raiseArms')
+      return
+    }
+
     if (
       socket.current?.readyState === WebSocket.OPEN &&
       !isMoving
@@ -632,6 +691,11 @@ function App() {
 
   // 허리 좌우 회전 모션 실행 명령
   const playTorsoRotation = () => {
+    if (IS_DEMO_MODE) {
+      playDemoMotion('torsoRotation')
+      return
+    }
+
     if (
       socket.current?.readyState === WebSocket.OPEN &&
       !isMoving
@@ -647,6 +711,14 @@ function App() {
 
   // 현재 자동 모션을 즉시 중단하고 마지막 목표 자세 유지
   const stopMotion = () => {
+    if (IS_DEMO_MODE) {
+      demoVideo.current?.pause()
+      setIsMoving(false)
+      setControllerState('STOPPED')
+      setStatus('Demo playback stopped')
+      return
+    }
+
     if (
       socket.current?.readyState === WebSocket.OPEN &&
       isMoving
@@ -704,13 +776,17 @@ function App() {
   ]
 
   const canRunPreset =
-    connected &&
-    !isMoving &&
-    joints.length > 0 &&
-    controllerState !== 'ERROR'
+    IS_DEMO_MODE || (
+      connected &&
+      !isMoving &&
+      joints.length > 0 &&
+      controllerState !== 'ERROR'
+    )
 
   const canReturnHome =
-    connected && !isMoving && joints.length > 0
+    IS_DEMO_MODE || (
+      connected && !isMoving && joints.length > 0
+    )
 
   const canUseManualControl =
     connected &&
@@ -765,12 +841,14 @@ function App() {
       <section className="simulation-viewer">
         {IS_DEMO_MODE ? (
           <video
-            src="/humanoid-demo.webm"
-            autoPlay
-            loop
+            key={`${demoMotion}-${demoPlaybackKey}`}
+            ref={demoVideo}
+            src={DEMO_MOTIONS[demoMotion].src}
+            autoPlay={demoPlaybackKey > 0}
             muted
             playsInline
             controls
+            onEnded={finishDemoMotion}
           />
         ) : (
           viewportFrame ? (
@@ -791,7 +869,7 @@ function App() {
         <div className="viewer-footer">
           <span>
             {IS_DEMO_MODE
-              ? '● Demo Playback'
+              ? `● ${DEMO_MOTIONS[demoMotion].label} Demo`
               : connected
                 ? '● Live Controller'
                 : '● Waiting for Isaac Sim'}
@@ -821,7 +899,7 @@ function App() {
           <select
             id="motion-speed"
             value={motionSpeed}
-            disabled={!connected || isMoving}
+            disabled={IS_DEMO_MODE || !connected || isMoving}
             onChange={(event) =>
               setMotionSpeed(Number(event.target.value))
             }
@@ -865,7 +943,11 @@ function App() {
 
         <button
           className="stop-motion"
-          disabled={!connected || !isMoving}
+          disabled={
+            IS_DEMO_MODE
+              ? !isMoving
+              : !connected || !isMoving
+          }
           onClick={stopMotion}
         >
           Stop Motion
@@ -874,7 +956,11 @@ function App() {
         {/* 현재 모션 실행 상태 */}
         <p>
           {IS_DEMO_MODE
-            ? 'Controls are available in Local Live Mode'
+            ? isMoving
+              ? `Playing ${DEMO_MOTIONS[demoMotion].label} demo...`
+              : controllerState === 'STOPPED'
+                ? 'Demo playback stopped'
+                : 'Choose a motion to play its recorded demo'
             : !connected
             ? 'Disconnected'
             : isMoving

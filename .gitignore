@@ -29,6 +29,10 @@ __pycache__/
 *.webm
 *.mp4
 !frontend/public/humanoid-demo.webm
+!frontend/public/demo-wave.webm
+!frontend/public/demo-raise-arms.webm
+!frontend/public/demo-torso-rotation.webm
+!frontend/public/demo-home.webm
 
 # Isaac Sim thumbnails
 .thumbs/
