@@ -11,6 +11,17 @@ NVIDIA Isaac Sim의 Unitree G1 휴머노이드를 React 웹 인터페이스에�
 누르면 실제 Isaac Sim에서 녹화한 해당 동작이 재생됩니다. 로컬 **Live Mode**에서는
 WebSocket을 통해 Isaac Sim을 직접 제어하고 실시간 관절 피드백을 확인할 수 있습니다.
 
+## Live Control Video
+
+아래 영상은 녹화 영상을 재생하는 Demo Mode가 아니라, 로컬 웹에서 Isaac Sim을
+WebSocket으로 직접 제어한 **실제 Live Mode 실행 화면**입니다. 왼쪽의 Isaac Sim과
+오른쪽의 웹 컨트롤러가 동시에 동작하며 모션 실행, 상태 전환, 관절 피드백과 그래프를
+확인할 수 있습니다.
+
+[![Isaac Sim과 웹 컨트롤러 실시간 연동 영상](docs/live-control-demo.png)](docs/live-control-demo.webm)
+
+*이미지를 클릭하면 전체 실시간 연동 영상이 재생됩니다.*
+
 ## 주요 기능
 
 ### Motion Control
@@ -103,6 +114,9 @@ Vercel Static Site
 
 ```text
 humanoid-motion-controller/
+├── docs/
+│   ├── live-control-demo.png
+│   └── live-control-demo.webm
 ├── frontend/
 │   ├── public/
 │   │   ├── demo-wave.webm
@@ -191,8 +205,6 @@ npm run build
 - [x] Angular Drive 파라미터 및 모션 성능 지표
 - [x] Isaac Sim 뷰포트 웹 연동
 - [x] 배포용 Interactive Demo Mode
-- [ ] 카메라 기반 사람 감지
-- [ ] 사용자 접근에 따른 자동 인사
 
 ## 제한 사항
 
