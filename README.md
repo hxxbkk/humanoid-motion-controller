@@ -18,7 +18,7 @@ WebSocket으로 직접 제어한 **실제 Live Mode 실행 화면**입니다. �
 오른쪽의 웹 컨트롤러가 동시에 동작하며 모션 실행, 상태 전환, 관절 피드백과 그래프를
 확인할 수 있습니다.
 
-[![Isaac Sim과 웹 컨트롤러 실시간 연동 영상](docs/live-control-demo.png)](docs/live-control-demo.webm)
+[![Isaac Sim과 웹 컨트롤러 실시간 연동 영상](docs/live-control-demo.png)](https://humanoid-motion-controller.vercel.app/live-control-demo.webm)
 
 *이미지를 클릭하면 전체 실시간 연동 영상이 재생됩니다.*
 
@@ -115,10 +115,10 @@ Vercel Static Site
 ```text
 humanoid-motion-controller/
 ├── docs/
-│   ├── live-control-demo.png
-│   └── live-control-demo.webm
+│   └── live-control-demo.png
 ├── frontend/
 │   ├── public/
+│   │   ├── live-control-demo.webm
 │   │   ├── demo-wave.webm
 │   │   ├── demo-raise-arms.webm
 │   │   ├── demo-torso-rotation.webm

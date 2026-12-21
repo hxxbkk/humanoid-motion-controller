@@ -33,7 +33,7 @@ __pycache__/
 !frontend/public/demo-raise-arms.webm
 !frontend/public/demo-torso-rotation.webm
 !frontend/public/demo-home.webm
-!docs/live-control-demo.webm
+!frontend/public/live-control-demo.webm
 
 # Isaac Sim thumbnails
 .thumbs/
